@@ -7,8 +7,10 @@ import TerminalSettingsDialog from "./TerminalSettingsDialog";
 import { useTerminalPage } from "./useTerminalPage";
 import { lazy, Suspense, useState } from "react";
 import TerminalGuide from "@/components/onboarding/TerminalGuide";
+import WorkbenchLoadingShell from "./WorkbenchLoadingShell";
+import { preloadFileEditorDialog } from "./preloadWorkbench";
 
-const FileEditorDialog = lazy(() => import("./FileEditorDialog"));
+const FileEditorDialog = lazy(preloadFileEditorDialog);
 
 const TerminalPage = () => {
   const {
@@ -41,6 +43,7 @@ const TerminalPage = () => {
     searchUseRegex,
     resourceMonitorServers,
     tabLatencies,
+    tabShellInfo,
     terminalSettings,
     settingsOpen,
     setSettingsOpen,
@@ -66,6 +69,7 @@ const TerminalPage = () => {
     handleApiChange,
     handleLatencyChange,
     handleTitleChange,
+    handleShellInfoChange,
     startDragging,
     openClient,
     startRename,
@@ -123,6 +127,7 @@ const TerminalPage = () => {
             workbenchMenuPaneId={workbenchMenuPaneId}
             resourceMonitorServers={resourceMonitorServers}
             tabLatencies={tabLatencies}
+            tabShellInfo={tabShellInfo}
             sessionsReady={sessionsReady}
             twoFaEnabled={twoFaEnabled}
             disconnectMessage={t("terminal.disconnect")}
@@ -141,6 +146,7 @@ const TerminalPage = () => {
             onApiChange={handleApiChange}
             onLatencyChange={handleLatencyChange}
             onTitleChange={handleTitleChange}
+            onShellInfoChange={handleShellInfoChange}
             onToggleSidebar={() => setIsSidebarOpen((open) => !open)}
             onStartDragging={startDragging}
             onFocusPane={focusPane}
@@ -151,7 +157,10 @@ const TerminalPage = () => {
             }}
             onWorkbenchMenuOpenChange={(paneId, open) => {
               setWorkbenchMenuPaneId(open ? paneId : null);
-              if (open) setServerMenuPaneId(null);
+              if (open) {
+                setServerMenuPaneId(null);
+                void preloadFileEditorDialog();
+              }
             }}
             onOpenTerminalClient={(client, paneId) => openClient(client, paneId)}
             onOpenWorkbenchClient={(client) => {
@@ -223,7 +232,14 @@ const TerminalPage = () => {
         />
 
         {editorUuid && (
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={
+              <WorkbenchLoadingShell
+                title={editorClient?.name || editorUuid}
+                onClose={() => setEditorUuid(null)}
+              />
+            }
+          >
             <FileEditorDialog
               open
               uuid={editorUuid}

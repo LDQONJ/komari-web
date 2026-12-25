@@ -12,11 +12,13 @@ import { useTranslation } from "react-i18next";
 import { ChevronDownIcon, LoaderCircle } from "lucide-react";
 import { AnimatePresence, motion, type Variants } from "motion/react";
 import {
+  BLUR_SWAP_MOTION,
   CONTROL_MOTION,
   MOTION_SPRING,
   MOTION_TRANSITION,
 } from "@/lib/motion";
-import { AutoHeight, Collapse, Pressable } from "@/components/motion";
+import { AutoHeight, Collapse, MorphText, Pressable } from "@/components/motion";
+import { useKmReducedMotion } from "@/components/motion/MotionProvider";
 import { SPACE } from "@/lib/spacing";
 import { Skeletonize } from "@/components/ui/skeleton";
 
@@ -868,26 +870,20 @@ export function SettingCardSelect({
                 合并到这个子元素上，若中间多包一层 span，键盘焦点在按钮上却打不开菜单。
                 control 性格：按下回弹；选中项文案换成新值时上下错位交接（离散状态，不需要可逆）。
                 保存中的禁用态由 Radix 自身样式表达，不再叠加额外的缩放/压暗。
+                whitespace-nowrap：按钮不收缩，文字却允许换行时，外层按换行后的宽度收窄，
+                窄屏下按钮会溢出卡片右边。
               */}
               <DropdownMenu.Trigger disabled={savingState}>
                 <MotionButton
                   variant="soft"
+                  className="whitespace-nowrap"
                   ref={buttonRef}
                   whileTap={savingState ? undefined : CONTROL_MOTION.tap}
                   transition={CONTROL_MOTION.transition}
                 >
-                  <AnimatePresence mode="wait" initial={false}>
-                    <motion.span
-                      key={getDisplayText()}
-                      className="inline-flex items-center gap-1"
-                      initial={{ opacity: 0, y: 4 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -4 }}
-                      transition={CONTROL_MOTION.transition}
-                    >
-                      {getDisplayText()}
-                    </motion.span>
-                  </AnimatePresence>
+                  <MorphText swapKey={getDisplayText()}>
+                    {getDisplayText()}
+                  </MorphText>
                   <DropdownMenu.TriggerIcon />
                 </MotionButton>
               </DropdownMenu.Trigger>
@@ -939,6 +935,7 @@ export function SettingCardCollapse({
   bordless?: boolean;
 }) {
   const [open, setOpen] = React.useState(defaultOpen);
+  const reduced = useKmReducedMotion();
   // 首次展开前不挂载内容（与改造前「收起时不渲染」一致，重型子组件不会提前请求/初始化）；
   // 展开过一次后保持挂载：之后每次展开/收起都由同一个 Collapse 弹簧驱动 height，
   // 展开到一半再收起会保留速度顺势转向，而不是 AnimatePresence 那样卸载重来。
@@ -992,8 +989,25 @@ export function SettingCardCollapse({
         <motion.div
           className="p-0"
           initial={false}
-          animate={open ? { opacity: 1, y: 0 } : { opacity: 0, y: -8 }}
-          transition={{ y: MOTION_SPRING.snappy, opacity: MOTION_TRANSITION.fade }}
+          animate={
+            open
+              ? {
+                  opacity: 1,
+                  y: 0,
+                  filter: reduced ? "none" : "blur(0px)",
+                  transitionEnd: { filter: "none" },
+                }
+              : {
+                  opacity: 0,
+                  y: reduced ? 0 : -6,
+                  filter: reduced ? "none" : `blur(${BLUR_SWAP_MOTION.radius}px)`,
+                }
+          }
+          transition={{
+            y: MOTION_SPRING.snappy,
+            opacity: BLUR_SWAP_MOTION.fade,
+            filter: BLUR_SWAP_MOTION.fade,
+          }}
         >
           {/* 分隔线：上贴标题（group），下与内容拉开 block */}
           <div className="border-t-1 mt-km-group mb-km-block" />

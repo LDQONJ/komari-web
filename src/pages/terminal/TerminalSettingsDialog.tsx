@@ -15,6 +15,7 @@ import {
   clampTerminalBackgroundOpacity,
   clampTerminalBackgroundScale,
   clampTerminalFontSize,
+  clampTerminalSessionRetentionMinutes,
   DEFAULT_TERMINAL_FONT_FAMILY,
   DEFAULT_TERMINAL_SETTINGS,
   MAX_TERMINAL_BACKGROUND_BLUR,
@@ -22,11 +23,13 @@ import {
   MAX_TERMINAL_BACKGROUND_OPACITY,
   MAX_TERMINAL_BACKGROUND_SCALE,
   MAX_TERMINAL_FONT_SIZE,
+  MAX_TERMINAL_SESSION_RETENTION_MINUTES,
   MIN_TERMINAL_BACKGROUND_BLUR,
   MIN_TERMINAL_BACKGROUND_OFFSET,
   MIN_TERMINAL_BACKGROUND_OPACITY,
   MIN_TERMINAL_BACKGROUND_SCALE,
   MIN_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_SESSION_RETENTION_MINUTES,
   TERMINAL_FONT_PRESETS,
   type TerminalSettings,
 } from "./terminalDefaults";
@@ -245,6 +248,9 @@ const TerminalSettingsDialog = ({
     settings.fontFamily === DEFAULT_TERMINAL_SETTINGS.fontFamily &&
     settings.fontSize === DEFAULT_TERMINAL_SETTINGS.fontSize &&
     settings.convertEol === DEFAULT_TERMINAL_SETTINGS.convertEol &&
+    settings.shellIntegration === DEFAULT_TERMINAL_SETTINGS.shellIntegration &&
+    settings.sessionRetentionMinutes ===
+      DEFAULT_TERMINAL_SETTINGS.sessionRetentionMinutes &&
     settings.backgroundUrl === DEFAULT_TERMINAL_SETTINGS.backgroundUrl &&
     settings.backgroundOffsetX === DEFAULT_TERMINAL_SETTINGS.backgroundOffsetX &&
     settings.backgroundOffsetY === DEFAULT_TERMINAL_SETTINGS.backgroundOffsetY &&
@@ -385,6 +391,41 @@ const TerminalSettingsDialog = ({
                 )}
               />
 
+              {/* Shell Integration */}
+              <div className="flex items-center justify-between gap-3 rounded-[6px] border border-[#333333] bg-[#1e1e1e] px-3 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-[#e0e0e0]">
+                    {t("terminal.settings.shell_integration", "Shell 集成")}
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-4 text-neutral-400">
+                    {t(
+                      "terminal.settings.shell_integration_desc",
+                      "注入轻量脚本采集当前目录、命令状态与退出码（对新打开的标签生效）",
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.shellIntegration}
+                  onClick={() =>
+                    onChange({
+                      ...settings,
+                      shellIntegration: !settings.shellIntegration,
+                    })
+                  }
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-sky-500/60 focus-visible:outline-none ${
+                    settings.shellIntegration ? "bg-[#007acc]" : "bg-[#3c3c3c]"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform duration-150 ${
+                      settings.shellIntegration ? "translate-x-4" : "translate-x-0.5"
+                    }`}
+                  />
+                </button>
+              </div>
+
               {/* Convert EOL */}
               <div className="flex items-center justify-between gap-3 rounded-[6px] border border-[#333333] bg-[#1e1e1e] px-3 py-2.5">
                 <div className="min-w-0 flex-1">
@@ -418,6 +459,40 @@ const TerminalSettingsDialog = ({
                     }`}
                   />
                 </button>
+              </div>
+
+              {/* Session Keepalive Retention */}
+              <div className="space-y-2 rounded-[6px] border border-[#333333] bg-[#1e1e1e] px-3 py-2.5">
+                <NumberSliderControl
+                  id="km-terminal-session-retention-input"
+                  label={t(
+                    "terminal.settings.session_retention",
+                    "断开后会话保留时长",
+                  )}
+                  unit="m"
+                  value={settings.sessionRetentionMinutes}
+                  min={MIN_TERMINAL_SESSION_RETENTION_MINUTES}
+                  max={MAX_TERMINAL_SESSION_RETENTION_MINUTES}
+                  step={1}
+                  clamp={clampTerminalSessionRetentionMinutes}
+                  onChange={(sessionRetentionMinutes) =>
+                    onChange({ ...settings, sessionRetentionMinutes })
+                  }
+                  decreaseLabel={t(
+                    "terminal.settings.decrease_session_retention",
+                    "减少会话保留时长",
+                  )}
+                  increaseLabel={t(
+                    "terminal.settings.increase_session_retention",
+                    "增加会话保留时长",
+                  )}
+                />
+                <p className="text-[11px] leading-4 text-neutral-400">
+                  {t(
+                    "terminal.settings.session_retention_desc",
+                    "连接意外断开后，后台终端会在此时间内保持运行以便自动重连或恢复（默认 30 分钟，对新打开的标签生效）",
+                  )}
+                </p>
               </div>
 
               {/* Background Image / Video */}

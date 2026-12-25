@@ -12,10 +12,22 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button, Text, TextField } from "@radix-ui/themes";
 import { ShieldCheck } from "lucide-react";
+import { getRPC2Client } from "@/contexts/RPC2Context";
+import { createRandomId } from "@/utils/randomId";
 import {
+  clampTerminalSessionRetentionMinutes,
   DEFAULT_TERMINAL_OPTIONS,
   DEFAULT_TERMINAL_PADDING,
+  DEFAULT_TERMINAL_SESSION_RETENTION_MINUTES,
 } from "./terminalDefaults";
+import {
+  applyAgentMeta,
+  applyOsc133,
+  applyOsc633,
+  applyOsc7,
+  createInitialShellInfo,
+  type TerminalShellInfo,
+} from "./shellIntegration";
 
 export interface TerminalSessionApi {
   terminal: Terminal;
@@ -35,15 +47,19 @@ interface TerminalSessionProps {
   hasBackground?: boolean;
   padding?: number;
   twoFaEnabled: boolean;
+  shellIntegration?: boolean;
+  sessionRetentionMinutes?: number;
   disconnectMessage: string;
   onApiChange: (api: TerminalSessionApi | null) => void;
   onLatencyChange?: (latencyMs: number | null) => void;
   onTitleChange?: (title: string) => void;
+  onShellInfoChange?: (info: TerminalShellInfo) => void;
 }
 
 const RECONNECT_INTERVAL = 1000;
-// 与 Server/Agent 的会话保留窗口（5 分钟）保持一致，Agent 离线恢复后会话仍可续用。
-const RECONNECT_WINDOW = 5 * 60 * 1000;
+// 与 Server/Agent 的会话保留窗口（默认 30 分钟，支持自定义）保持一致，Agent 离线恢复后会话仍可续用。
+const DEFAULT_RECONNECT_WINDOW_MS =
+  DEFAULT_TERMINAL_SESSION_RETENTION_MINUTES * 60 * 1000;
 // 被控端通常几百毫秒内就附着上，等待提示延迟出现，避免每次打开都闪一下。
 const WAITING_HINT_DELAY = 800;
 
@@ -56,10 +72,7 @@ const sanitizeBracketedPaste = (value: string) =>
   // eslint-disable-next-line no-control-regex
   value.replace(/\x1b\[20[01]~/g, "");
 
-const createClientId = () =>
-  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+const createClientId = () => createRandomId();
 
 // 单个终端标签的 xterm、WebSocket 与快捷键会话
 const TerminalSession = ({
@@ -72,17 +85,25 @@ const TerminalSession = ({
   hasBackground = false,
   padding = DEFAULT_TERMINAL_PADDING,
   twoFaEnabled,
+  shellIntegration = true,
+  sessionRetentionMinutes = DEFAULT_TERMINAL_SESSION_RETENTION_MINUTES,
   disconnectMessage,
   onApiChange,
   onLatencyChange,
   onTitleChange,
+  onShellInfoChange,
 }: TerminalSessionProps) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef(active);
+  const shellIntegrationRef = useRef(shellIntegration);
+  const sessionRetentionMinutesRef = useRef(
+    clampTerminalSessionRetentionMinutes(sessionRetentionMinutes),
+  );
   const disconnectMessageRef = useRef(disconnectMessage);
   const onApiChangeRef = useRef(onApiChange);
   const onLatencyChangeRef = useRef(onLatencyChange);
   const onTitleChangeRef = useRef(onTitleChange);
+  const onShellInfoChangeRef = useRef(onShellInfoChange);
   const apiRef = useRef<TerminalSessionApi | null>(null);
   const syncWebglRef = useRef<((shouldEnable: boolean) => void) | null>(null);
   const toastId = useId();
@@ -99,6 +120,10 @@ const TerminalSession = ({
   const otpInputRef = useRef<HTMLInputElement>(null);
 
   activeRef.current = active;
+  shellIntegrationRef.current = shellIntegration;
+  sessionRetentionMinutesRef.current = clampTerminalSessionRetentionMinutes(
+    sessionRetentionMinutes,
+  );
   tRef.current = t;
 
   useEffect(() => {
@@ -125,6 +150,10 @@ const TerminalSession = ({
   useEffect(() => {
     onTitleChangeRef.current = onTitleChange;
   }, [onTitleChange]);
+
+  useEffect(() => {
+    onShellInfoChangeRef.current = onShellInfoChange;
+  }, [onShellInfoChange]);
 
   useEffect(() => {
     const currentApi = apiRef.current;
@@ -216,12 +245,35 @@ const TerminalSession = ({
       cursorStyle: "bar",
       cursorInactiveStyle: "bar",
       cursorWidth: 2,
+      // Our right-click action copies the existing selection. xterm's macOS
+      // default would replace it with the word under the pointer first.
+      rightClickSelectsWord: false,
       allowProposedApi: true,
       overviewRuler: { width: 4 },
       theme: themeWithSelection,
     };
 
     const term = new Terminal(terminalOptions);
+    let shellInfo = createInitialShellInfo();
+    const emitShellInfo = (next: TerminalShellInfo) => {
+      if (disposed || next === shellInfo) {
+        return;
+      }
+      shellInfo = next;
+      onShellInfoChangeRef.current?.(next);
+    };
+    const osc633Disposable = term.parser.registerOscHandler(633, (data) => {
+      emitShellInfo(applyOsc633(shellInfo, data));
+      return true;
+    });
+    const osc133Disposable = term.parser.registerOscHandler(133, (data) => {
+      emitShellInfo(applyOsc133(shellInfo, data));
+      return true;
+    });
+    const osc7Disposable = term.parser.registerOscHandler(7, (data) => {
+      emitShellInfo(applyOsc7(shellInfo, data));
+      return true;
+    });
     const fitAddon = new FitAddon();
     const searchAddon = new SearchAddon();
     const webLinksAddon = new WebLinksAddon();
@@ -234,6 +286,7 @@ const TerminalSession = ({
     let requestID: string | null = initialRequestId ?? null;
     const clientId = createClientId();
     let ws: WebSocket | null = null;
+    let hasConnectedOnce = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let stableConnectionTimer: ReturnType<typeof setTimeout> | null = null;
     let reconnectDeadline: number | null = null;
@@ -412,7 +465,45 @@ const TerminalSession = ({
           term.focus();
         }
       } catch {
-        // Clipboard permissions are reported by the existing HTTPS callout.
+        if (disposed) return;
+        // HTTP pages and denied clipboard permissions need the browser's
+        // synchronous copy path, with the full xterm selection as its source.
+        const textarea = document.createElement("textarea");
+        textarea.value = selectedText;
+        textarea.readOnly = true;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        let copied = false;
+        try {
+          copied = document.execCommand("copy");
+          if (!copied && !disposed) {
+            toast.error(
+              tRef.current(
+                "terminal.copy_failed",
+                "Could not copy. Try the browser's copy shortcut.",
+              ),
+            );
+          }
+        } catch {
+          if (!disposed) {
+            toast.error(
+              tRef.current(
+                "terminal.copy_failed",
+                "Could not copy. Try the browser's copy shortcut.",
+              ),
+            );
+          }
+        } finally {
+          textarea.remove();
+          if (!disposed) {
+            if (copied) {
+              term.clearSelection();
+            }
+            term.focus();
+          }
+        }
       }
     };
 
@@ -465,16 +556,23 @@ const TerminalSession = ({
         !event.altKey &&
         !event.metaKey &&
         event.key.toLowerCase() === "v";
+      const ctrlShiftC =
+        event.ctrlKey &&
+        event.shiftKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        event.key.toLowerCase() === "c";
 
       if (
         ctrlOnly ||
         ctrlAlt ||
-        ctrlShiftV
+        ctrlShiftV ||
+        ctrlShiftC
       ) {
         const key = event.key.toLowerCase();
         if (key === "c") {
           event.preventDefault();
-          if (term.hasSelection() || ctrlAlt) {
+          if (term.hasSelection() || ctrlAlt || ctrlShiftC) {
             void copySelection();
           } else {
             send(new Uint8Array([3]));
@@ -613,6 +711,25 @@ const TerminalSession = ({
       }, WAITING_HINT_DELAY);
     };
 
+    const clearStableConnectionTimer = () => {
+      if (stableConnectionTimer !== null) {
+        clearTimeout(stableConnectionTimer);
+        stableConnectionTimer = null;
+      }
+    };
+
+    const scheduleStableConnectionReset = () => {
+      if (stableConnectionTimer !== null || reconnectDeadline === null) {
+        return;
+      }
+      // 只有两端真正恢复转发（收到 ready 或终端输出）并稳定 10 秒后，
+      // 才重置重连窗口，避免 Agent 离线时浏览器反复断连刷新 5 分钟上限。
+      stableConnectionTimer = setTimeout(() => {
+        reconnectDeadline = null;
+        stableConnectionTimer = null;
+      }, 10000);
+    };
+
     const connect = (otp: string | null) => {
       const params = new URLSearchParams();
       // 2FA is required only for the initial session creation. Reattach is
@@ -623,6 +740,15 @@ const TerminalSession = ({
       }
       if (requestID) {
         params.set("request_id", requestID);
+      } else {
+        params.set(
+          "shell_integration",
+          shellIntegrationRef.current ? "1" : "0",
+        );
+        params.set(
+          "keepalive_seconds",
+          String(sessionRetentionMinutesRef.current * 60),
+        );
       }
       params.set("client_id", clientId);
       const query = params.toString();
@@ -634,16 +760,9 @@ const TerminalSession = ({
 
       socket.onopen = () => {
         if (disposed || ws !== socket) return;
+        hasConnectedOnce = true;
         reconnectTimer = null;
-        if (stableConnectionTimer !== null) {
-          clearTimeout(stableConnectionTimer);
-        }
-        // Keep a reconnect window across short-lived flaps. Once the
-        // connection is stable, a future outage gets a fresh window.
-        stableConnectionTimer = setTimeout(() => {
-          reconnectDeadline = null;
-          stableConnectionTimer = null;
-        }, 10000);
+        clearStableConnectionTimer();
         hideReconnectingToast();
         setShowOtpModal(false);
         setIsConnecting(false);
@@ -676,6 +795,7 @@ const TerminalSession = ({
                 case "ready":
                   // 被控端就位，转发开始。
                   hideWaitingToast();
+                  scheduleStableConnectionReset();
                   sendHeartbeat();
                   return;
                 case "heartbeat":
@@ -691,12 +811,17 @@ const TerminalSession = ({
                   return;
                 case "abort":
                   // 对端意外掉线：会话仍保留，稍后重连即可恢复。
+                  clearStableConnectionTimer();
                   clearLatency();
                   showWaitingToast();
+                  return;
+                case "meta":
+                  emitShellInfo(applyAgentMeta(shellInfo, control.meta));
                   return;
                 case "terminate":
                   // 终态：不再重连。
                   terminated = true;
+                  clearStableConnectionTimer();
                   clearLatency();
                   hideWaitingToast();
                   hideReconnectingToast();
@@ -714,6 +839,7 @@ const TerminalSession = ({
         if (event.data instanceof ArrayBuffer) {
           // 有任何输出就说明被控端已附着。
           hideWaitingToast();
+          scheduleStableConnectionReset();
           if (!firstBinary) {
             firstBinary = true;
             // Clear screen when first agent binary packet arrives
@@ -730,6 +856,8 @@ const TerminalSession = ({
             term.write(new Uint8Array(event.data));
           }
         } else {
+          hideWaitingToast();
+          scheduleStableConnectionReset();
           term.write(event.data);
         }
       };
@@ -741,10 +869,7 @@ const TerminalSession = ({
         clearLatency();
         // 等待提示只在“已连上但还没等到被控端”时有效，断线后交给重连流程重新给出。
         hideWaitingToast();
-        if (stableConnectionTimer !== null) {
-          clearTimeout(stableConnectionTimer);
-          stableConnectionTimer = null;
-        }
+        clearStableConnectionTimer();
         if (disposed) {
           return;
         }
@@ -772,7 +897,11 @@ const TerminalSession = ({
     const scheduleReconnect = () => {
       const now = Date.now();
       if (reconnectDeadline === null) {
-        reconnectDeadline = now + RECONNECT_WINDOW;
+        const windowMs =
+          sessionRetentionMinutesRef.current > 0
+            ? sessionRetentionMinutesRef.current * 60 * 1000
+            : DEFAULT_RECONNECT_WINDOW_MS;
+        reconnectDeadline = now + windowMs;
       }
       if (now >= reconnectDeadline) {
         hideReconnectingToast();
@@ -851,6 +980,9 @@ const TerminalSession = ({
       host.removeEventListener("contextmenu", handleContextMenu);
       resizeObserver.disconnect();
       window.removeEventListener("resize", scheduleFit);
+      osc633Disposable.dispose();
+      osc133Disposable.dispose();
+      osc7Disposable.dispose();
       termTitleDisposable.dispose();
       termDataDisposable.dispose();
       if (firstBinaryTimeout !== null) {
@@ -861,9 +993,7 @@ const TerminalSession = ({
       if (reconnectTimer !== null) {
         clearTimeout(reconnectTimer);
       }
-      if (stableConnectionTimer !== null) {
-        clearTimeout(stableConnectionTimer);
-      }
+      clearStableConnectionTimer();
       hideReconnectingToast();
       hideWaitingToast();
       if (ws) {
@@ -883,6 +1013,16 @@ const TerminalSession = ({
         ) {
           socket.close();
         }
+      }
+      // 若标签页在断线重连中、握手中或底层 TCP 半开假死时被关闭，WS 上的 terminate
+      // 可能无法送达服务端；通过 RPC 携带 client_id 兜底终止（幂等，且不会误杀其他标签页接管的会话）。
+      if (!terminated && requestID && hasConnectedOnce) {
+        void getRPC2Client()
+          .call("admin:terminateTerminalSessions", {
+            request_id: requestID,
+            client_id: clientId,
+          })
+          .catch(() => {});
       }
       term.dispose();
     };
